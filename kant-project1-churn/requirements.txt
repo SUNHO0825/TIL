@@ -1,0 +1,14 @@
+pandas>=2.2
+numpy
+scikit-learn>=1.5
+imbalanced-learn>=0.12
+xgboost>=2.0
+lightgbm>=4.0
+shap>=0.45
+matplotlib
+seaborn
+openpyxl
+streamlit>=1.40
+joblib
+scipy
+jupyter
