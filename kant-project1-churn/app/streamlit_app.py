@@ -37,7 +37,7 @@ cv = load('cv_results.csv', keep_default_na=False)
 test_res = load('test_results.csv', index_col=0)
 cm_test = load('test_confusion.csv', index_col=0)
 
-tab1, tab2, tab3, tab4, tab5 = st.tabs(['① 데이터·클래스 분포', '② 모델별 성능 비교', '③ 불균형 처리 전후', '④ 최종 모델 (Test)', '⑤ 해석·전략'])
+tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(['① 데이터·클래스 분포', '② 모델별 성능 비교', '③ 불균형 처리 전후', '④ 최종 모델 (Test)', '⑤ 해석·전략', '⑥ 의사결정 검증'])
 
 # ---------------- ① 데이터
 with tab1:
@@ -106,7 +106,9 @@ with tab3:
     err_p = RES / 'oof_error_counts.csv'
     if err_p.exists():
         st.subheader('오분류 건수 변화 (Train out-of-fold)')
-        st.dataframe(load('oof_error_counts.csv', index_col=0), width='stretch')
+        err = load('oof_error_counts.csv', keep_default_na=False)
+        st.dataframe(err[err.model == model].set_index('treatment'), width='stretch')
+        fig_or_note('oof_confusion_grid.png', '5개 모델 × 처리별 Confusion Matrix (OOF)')
 
 # ---------------- ④ 최종 모델
 with tab4:
@@ -157,3 +159,40 @@ with tab5:
 3. **이탈 위험 점수 기반 차등 혜택**: 확률 상위 고객에게 캐시백·쿠폰을 집중 (FP 비용 = 혜택비, FN 비용 = 고객 생애가치 손실)
 4. **임계값은 캠페인 예산에 맞춰 조정**: 예산이 크면 낮은 임계값(Recall↑), 작으면 높은 임계값(Precision↑)
 """)
+
+# ---------------- ⑥ 의사결정 검증
+with tab6:
+    st.subheader('반복 교차검증(5-Fold × 5회) F2 신뢰구간')
+    if (RES / 'repeated_cv.csv').exists():
+        st.dataframe(load('repeated_cv.csv', index_col=0).style.format(precision=4), width='stretch')
+        fig_or_note('repeated_cv_ci.png')
+    st.subheader('확률 보정 (Calibration)')
+    fig_or_note('calibration.png', 'Class Weight는 확률을 부풀림 → 기대 비용 계산 시 보정 필요')
+    st.subheader('비용 기반 임계값 시뮬레이터 (Train OOF 확률)')
+    if (RES / 'oof_final_proba.csv').exists():
+        oofp = load('oof_final_proba.csv')
+        c1, c2, c3 = st.columns(3)
+        C = c1.number_input('혜택 1건 비용 C (원)', 1000, 100000, 10000, 1000)
+        V = c2.number_input('지킨 고객 1명의 가치 V (원)', 10000, 2000000, 100000, 10000)
+        s_ = c3.slider('유지 성공률 s', 0.05, 1.0, 0.30, 0.05)
+        k = s_ * V / C
+        grid = np.round(np.arange(0.05, 0.96, 0.01), 2)
+        y = oofp['y'].values; p = oofp['p_cw'].values
+        nb = np.array([((p >= t) & (y == 1)).sum() * (s_ * V - C) - ((p >= t) & (y == 0)).sum() * C for t in grid]) / len(y) * 1000
+        best = grid[nb.argmax()]
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric('k = sV/C', f'{k:.2f}')
+        m2.metric('최적 임계값', f'{best:.2f}')
+        pred = p >= best
+        m3.metric('타깃 고객 비율', f'{pred.mean():.1%}')
+        m4.metric('고객 1,000명당 기대 순이익', f'{nb.max():,.0f}원')
+        tp = (pred & (y == 1)).sum(); fp = (pred & (y == 0)).sum(); fn = ((~pred) & (y == 1)).sum()
+        st.caption(f'최적 임계값에서 Precision {tp / max(tp + fp, 1):.3f} · Recall {tp / (tp + fn):.3f} · '
+                   f'임계값 0.19 순이익 {nb[np.argmin(abs(grid - 0.19))]:,.0f}원 · 0.5 순이익 {nb[np.argmin(abs(grid - 0.5))]:,.0f}원 (1,000명당)')
+        fig, ax = plt.subplots(figsize=(8, 3.2))
+        ax.plot(grid, nb); ax.axvline(best, ls='--', c='red'); ax.axhline(0, c='k', lw=.6)
+        ax.set_xlabel('threshold'); ax.set_ylabel('net benefit / 1,000 customers')
+        st.pyplot(fig)
+    if (RES / 'test_bootstrap.csv').exists():
+        st.subheader('Test 부트스트랩 95% 구간 (최종 − Baseline)')
+        st.dataframe(load('test_bootstrap.csv', index_col=0).style.format(precision=4), width='stretch')
