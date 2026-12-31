@@ -561,10 +561,97 @@ boot""",
 "note:wrap",
 ]
 
+# ======================================================= 07 tuning extension
+nb7 = [
+"md:# 07. 하이퍼파라미터 탐색 확장 (Optuna) — 탐색 범위가 작았다는 한계 보완\n\n04에서는 RandomizedSearchCV 30회로 탐색했고, LightGBM은 튜닝 최고점(0.8801)이 기본값(0.8839)보다 낮아 기본값을 유지했습니다. 30회는 7~8차원 공간에 비해 적어서 '튜닝이 안 통한 것'인지 '덜 찾은 것'인지 구분할 수 없었습니다.\n\n이 노트북에서는\n1. **Optuna(TPE) 80회**로 더 넓은 공간을 탐색하고, **Class Weight 강도(scale_pos_weight)도 탐색 대상**에 넣습니다.\n2. 탐색에 쓴 CV 분할에 과적합됐을 수 있으므로, **다른 시드의 5-Fold × 5회 반복 CV**에서 기본값과 쌍 비교합니다.\n3. 채택 기준(사전에 정함): 평균 F2 차이 ≥ +0.005 **그리고** 95% 구간 하한 > 0. 둘 다 만족할 때만 최종 모델을 바꿉니다. Test는 이 노트북에서 사용하지 않습니다.",
+SETUP + "\nimport optuna, joblib, time\nfrom scipy import stats\nfrom sklearn.model_selection import cross_val_score, RepeatedStratifiedKFold, cross_val_predict\nfrom lightgbm import LGBMClassifier\noptuna.logging.set_verbosity(optuna.logging.WARNING)",
+"""df = clean(load_raw())
+X_train, X_test, y_train, y_test = split(df)
+pos_weight = (y_train == 0).sum() / (y_train == 1).sum()
+print(f'Train {X_train.shape}, pos_weight={pos_weight:.2f}')""",
+"md:## 1. 탐색 공간 (04 대비 확장)\n\n| 파라미터 | 04 (Randomized 30회) | 07 (Optuna 80회) |\n|---|---|---|\n| n_estimators | 200~800 | 100~1,200 |\n| learning_rate | 0.01~0.2 | 0.005~0.3 (log) |\n| num_leaves | 15~80 | 8~200 |\n| max_depth | 제한 없음 고정 | -1 또는 3~12 |\n| min_child_samples | 5~50 | 5~100 |\n| subsample / colsample | 0.6~1 / 0.5~1 | 0.5~1 / 0.4~1 |\n| reg_alpha | 없음 | 1e-4~10 (log) |\n| reg_lambda | 1e-3~10 | 1e-4~20 (log) |\n| min_split_gain | 없음 | 0~1 |\n| **scale_pos_weight** | 5.03 고정 | **1~10 (Class Weight 강도도 탐색)** |",
+"""def make_model(p):
+    return LGBMClassifier(n_estimators=p['n_estimators'], learning_rate=p['learning_rate'], num_leaves=p['num_leaves'],
+                          max_depth=p['max_depth'], min_child_samples=p['min_child_samples'], subsample=p['subsample'],
+                          subsample_freq=1, colsample_bytree=p['colsample_bytree'], reg_alpha=p['reg_alpha'],
+                          reg_lambda=p['reg_lambda'], min_split_gain=p['min_split_gain'], scale_pos_weight=p['scale_pos_weight'],
+                          random_state=SEED, verbose=-1, n_jobs=2)
+
+def objective(trial):
+    p = {'n_estimators': trial.suggest_int('n_estimators', 100, 1200, step=50),
+         'learning_rate': trial.suggest_float('learning_rate', 0.005, 0.3, log=True),
+         'num_leaves': trial.suggest_int('num_leaves', 8, 200, log=True),
+         'max_depth': trial.suggest_categorical('max_depth', [-1, 3, 4, 5, 6, 8, 10, 12]),
+         'min_child_samples': trial.suggest_int('min_child_samples', 5, 100, log=True),
+         'subsample': trial.suggest_float('subsample', 0.5, 1.0),
+         'colsample_bytree': trial.suggest_float('colsample_bytree', 0.4, 1.0),
+         'reg_alpha': trial.suggest_float('reg_alpha', 1e-4, 10, log=True),
+         'reg_lambda': trial.suggest_float('reg_lambda', 1e-4, 20, log=True),
+         'min_split_gain': trial.suggest_float('min_split_gain', 0.0, 1.0),
+         'scale_pos_weight': trial.suggest_float('scale_pos_weight', 1.0, 10.0)}
+    return cross_val_score(make_pipeline(make_model(p), X_ref=X_train), X_train, y_train, cv=CV, scoring=SCORING['f2'], n_jobs=1).mean()
+
+study = optuna.create_study(direction='maximize', sampler=optuna.samplers.TPESampler(seed=SEED))
+# 기준점: 04의 기본값 설정을 첫 시도로 넣어 '기본값보다 나은 곳'을 찾게 함
+study.enqueue_trial({'n_estimators': 300, 'learning_rate': 0.05, 'num_leaves': 31, 'max_depth': -1, 'min_child_samples': 20,
+                     'subsample': 1.0, 'colsample_bytree': 1.0, 'reg_alpha': 1e-4, 'reg_lambda': 1e-4, 'min_split_gain': 0.0,
+                     'scale_pos_weight': float(pos_weight)})
+t0 = time.time(); study.optimize(objective, n_trials=80); print(f'{time.time() - t0:.0f}초')
+trials = study.trials_dataframe().sort_values('value', ascending=False)
+trials.to_csv(RESULTS / 'optuna_trials.csv', index=False)
+print('첫 시도(기본값 + 규제 1e-4) F2:', round(study.trials[0].value, 4), '| 실제 기본값(규제 0) F2: 0.8839 (04)')
+print('탐색 최고 F2:', round(study.best_value, 4))
+pd.Series(study.best_params)""",
+"""fig, axes = plt.subplots(1, 2, figsize=(12, 4))
+vals = trials.sort_values('number')['value'].values
+axes[0].plot(vals, '.', alpha=.5, label='trial'); axes[0].plot(np.maximum.accumulate(vals), 'r-', label='best so far')
+axes[0].axhline(study.trials[0].value, ls='--', c='gray', label='default (trial 0)'); axes[0].set_xlabel('trial'); axes[0].set_ylabel('CV F2'); axes[0].legend()
+imp = optuna.importance.get_param_importances(study)
+pd.Series(imp).sort_values().plot.barh(ax=axes[1]); axes[1].set_title('param importance (fANOVA)')
+plt.tight_layout(); plt.savefig(RESULTS / 'figures' / 'optuna_history.png', dpi=120); plt.show()
+pd.Series(imp).round(3)""",
+"note:optuna",
+"md:## 2. 탐색 분할 과적합 확인 — 다른 시드의 반복 CV(5-Fold × 5회)에서 쌍 비교\n\n탐색 최고점은 같은 5개 fold를 80번 들여다본 결과라 낙관적으로 부풀 수 있습니다(선택 편향). 탐색에 쓰지 않은 분할(시드 7)에서 기본값과 상위 3개 설정을 같은 25개 분할로 비교합니다.",
+"""RCV2 = RepeatedStratifiedKFold(n_splits=5, n_repeats=5, random_state=7)
+# 주의: 탐색 공간의 reg_alpha·reg_lambda 하한(1e-4)이 작은 규제를 만들어 첫 시도 점수(0.8783)가 실제 기본값(0.8839)보다 낮다.
+# 비교의 기준은 실제 최종 모델과 같은 '규제 0' 설정으로 둔다.
+default_p = {**study.trials[0].params, 'reg_alpha': 0.0, 'reg_lambda': 0.0}
+top = [t for t in sorted([t for t in study.trials if t.value is not None], key=lambda t: -t.value) if t.number != 0][:3]
+cands = {'기본값 (현재 최종)': default_p, **{f'Optuna #{t.number}': t.params for t in top}}
+sc = {k: cross_val_score(make_pipeline(make_model(p), X_ref=X_train), X_train, y_train, cv=RCV2, scoring=SCORING['f2'], n_jobs=1) for k, p in cands.items()}
+def ci(a):
+    m = a.mean(); h = stats.t.ppf(.975, len(a) - 1) * a.std(ddof=1) / np.sqrt(len(a)); return m, m - h, m + h
+base = sc['기본값 (현재 최종)']; rows = []
+for k, a in sc.items():
+    m, lo, hi = ci(a); d = a - base; dm, dlo, dhi = ci(d)
+    rows.append({'설정': k, '탐색 CV F2 (시드 42)': next((t.value for t in study.trials if t.params == cands[k]), np.nan),
+                 '검증 CV F2 평균 (시드 7)': m, '95% 하한': lo, '95% 상한': hi, 'Δ vs 기본값': dm, 'Δ 하한': dlo, 'Δ 상한': dhi,
+                 '기본값보다 높은 분할 /25': int((d > 0).sum()),
+                 '채택 기준 충족': bool(dm >= 0.005 and dlo > 0) if k != '기본값 (현재 최종)' else None})
+check = pd.DataFrame(rows).set_index('설정')
+check.to_csv(RESULTS / 'optuna_recheck.csv')
+check""",
+"""params_tbl = pd.DataFrame(cands).T[['n_estimators', 'learning_rate', 'num_leaves', 'max_depth', 'min_child_samples',
+                                     'subsample', 'colsample_bytree', 'reg_lambda', 'scale_pos_weight']]
+params_tbl""",
+"note:recheck",
+"md:## 3. 결정",
+"""adopt = check['채택 기준 충족'].dropna()
+winner = adopt[adopt].index.tolist()
+if winner:
+    best_name = check.loc[winner, '검증 CV F2 평균 (시드 7)'].idxmax()
+    print('채택:', best_name, cands[best_name])
+else:
+    print('채택 기준을 만족한 설정 없음 → 최종 모델(LightGBM + Class Weight 기본값, 임계값 0.19) 유지')
+json_out = {'adopted': bool(winner), 'best_search_f2': study.best_value, 'default_search_f2': study.trials[0].value}
+pd.Series(json_out)""",
+"note:tune_decision",
+]
+
 import sys
 ONLY = sys.argv[1:]
 for name, cells in [('01_EDA_품질점검', nb1), ('02_전처리_Baseline', nb2), ('03_불균형처리_비교', nb3),
-                    ('04_튜닝_최종모델_도전AC', nb4), ('05_SHAP_해석_도전B', nb5), ('06_의사결정_검증', nb6)]:
+                    ('04_튜닝_최종모델_도전AC', nb4), ('05_SHAP_해석_도전B', nb5), ('06_의사결정_검증', nb6), ('07_튜닝_확장', nb7)]:
     if ONLY and not any(name.startswith(o) for o in ONLY):
         continue
     nbf.write(nb(cells), f'notebooks/{name}.ipynb')

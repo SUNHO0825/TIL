@@ -12,3 +12,4 @@ streamlit>=1.40
 joblib
 scipy
 jupyter
+optuna>=4

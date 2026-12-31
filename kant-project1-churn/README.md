@@ -179,7 +179,22 @@ PR-AUC 0.9685, ROC-AUC 0.9902.
 
 → 확실한 것은 **'이탈 10명을 더 잡는 대신 오경보 49명을 감수한다'**는 교환이고, F2로는 Baseline보다 낫다고 말할 수 없습니다. 이 교환이 이익인지는 ③의 k로 결정됩니다.
 
-## 12. 활용 방안과 한계
+## 12. 하이퍼파라미터 탐색 확장 (노트북 07)
+
+04의 RandomizedSearch 30회는 탐색이 부족했을 수 있어, **Optuna(TPE) 80회**로 범위를 넓히고 **Class Weight 강도(scale_pos_weight 1~10)**까지 탐색했습니다. 채택 기준은 미리 정했습니다: 탐색에 쓰지 않은 분할(시드 7, 5-Fold × 5회)에서 기본값 대비 평균 +0.005 이상, 95% 구간 하한 > 0.
+
+| 설정 | 탐색 CV F2 (시드 42) | 검증 CV F2 (시드 7) | 기본값 대비 차이 (95% 구간) |
+| --- | --- | --- | --- |
+| **기본값 (현재 최종)** | 0.8839 (04) | **0.8669** | — |
+| Optuna 1위 (#76) | 0.8802 | 0.8607 | −0.006 (−0.012 ~ −0.001) |
+| Optuna 2위 (#70) | 0.8800 | 0.8673 | +0.0004 (−0.005 ~ +0.006) |
+| Optuna 3위 (#56) | 0.8795 | 0.8640 | −0.003 (−0.009 ~ +0.003) |
+
+→ **채택 기준을 만족한 설정이 없어 최종 모델을 유지**했습니다. 탐색 1위가 새 분할에서 오히려 유의하게 낮았던 것은 선택 편향의 예입니다. 상위 설정의 scale_pos_weight가 4.9~6.1에 모여 'balanced'(5.03)가 이미 적정 강도였고, 중요도 상위는 min_split_gain·colsample_bytree·subsample 같은 규제 파라미터였습니다. 성능 개선 여지는 하이퍼파라미터보다 데이터 보강(행동 변화 변수, 시점 정보)에 있다고 판단합니다.
+
+![optuna](results/figures/optuna_history.png)
+
+## 13. 활용 방안과 한계
 
 **고객 유지 전략**
 1. 가입 첫 달 고객 대상 온보딩(첫 구매 쿠폰, 2·4주차 리마인드). 이탈 위험이 가장 높은 구간입니다.
@@ -202,7 +217,7 @@ PR-AUC 0.9685, ROC-AUC 0.9902.
 
 ```bash
 pip install -r requirements.txt
-# 노트북 실행 (notebooks/ 폴더에서 01 → 06 순서, 각 노트북은 위에서 아래로 실행)
+# 노트북 실행 (notebooks/ 폴더에서 01 → 07 순서, 각 노트북은 위에서 아래로 실행)
 jupyter notebook notebooks/
 # 대시보드 (프로젝트 루트에서)
 streamlit run app/streamlit_app.py
@@ -238,7 +253,8 @@ streamlit run app/streamlit_app.py
 │   ├── 03_불균형처리_비교.ipynb        # Class Weight·RUS·SMOTENC(1:3·1:2·1:1), 처리 전후 비교
 │   ├── 04_튜닝_최종모델_도전AC.ipynb   # 튜닝, Feature Engineering, Threshold, 최종 모델, Test 평가
 │   ├── 05_SHAP_해석_도전B.ipynb       # SHAP, 오분류 사례, 고객 유지 전략
-│   └── 06_의사결정_검증.ipynb         # 반복 CV 신뢰구간, Calibration, 비용 기반 임계값, Test 부트스트랩
+│   ├── 06_의사결정_검증.ipynb         # 반복 CV 신뢰구간, Calibration, 비용 기반 임계값, Test 부트스트랩
+│   └── 07_튜닝_확장.ipynb             # Optuna 80회 탐색 확장, 독립 분할 재검증
 ├── src/churn_utils.py        # 공통 함수 (정제, Pipeline, 모델, CV 평가)
 ├── app/streamlit_app.py      # Streamlit 대시보드
 ├── results/                  # 실험 결과 CSV, 그림, 최종 모델(joblib)
